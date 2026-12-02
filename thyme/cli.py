@@ -264,6 +264,54 @@ def _backfill_progress(row: dict) -> str:
     return f"{done}/{total} partitions" if total is not None else f"{done} partitions"
 
 
+def _fetch_autoscale(base: str, headers: dict) -> Optional[dict]:
+    """The autoscaler's latest decision, or None before the leader has made one."""
+    try:
+        r = httpx.get(f"{base}/api/v1/autoscale", headers=headers, timeout=10)
+    except httpx.HTTPError:
+        return None
+    return r.json() if r.status_code == 200 else None
+
+
+def _describe_plan(plan: dict) -> str:
+    kind = plan.get("plan")
+    if kind == "grow":
+        return f"grow to {plan['to']}"
+    if kind == "begin_retire":
+        return f"retire engine {plan['ordinal']}"
+    return f"hold ({plan.get('reason', 'steady').replace('_', ' ')})"
+
+
+def _print_fleet(console: "Console", autoscale: dict) -> None:
+    snap = autoscale.get("snapshot") or {}
+    policy = autoscale.get("policy") or {}
+    engines = snap.get("spec_replicas", 0)
+    state = "settled" if snap.get("settled") else "rebalancing"
+    console.print(f"\nEngine fleet      {engines} engines  {state}")
+    mode = autoscale.get("mode", "recommend")
+    console.print(
+        f"Autoscaler        {_describe_plan(autoscale.get('plan') or {})}"
+        f"  ({mode} mode, {autoscale.get('decided_at', '')})"
+    )
+    jobs = snap.get("jobs") or []
+    if not jobs:
+        return
+    slo = policy.get("slo_secs")
+    t = Table(title=f"Write freshness (SLO {slo:g}s)" if slo else "Write freshness")
+    t.add_column("Job")
+    t.add_column("Partitions", justify="right")
+    t.add_column("p99", justify="right")
+    t.add_column("Within SLO", justify="right")
+    for j in sorted(jobs, key=lambda j: j["name"]):
+        t.add_row(
+            j["name"],
+            str(j.get("partitions", 0)),
+            f"{j.get('p99_secs', 0.0):.1f}s",
+            f"{j.get('good_ratio', 1.0) * 100:.0f}%",
+        )
+    console.print(t)
+
+
 @app.command()
 def status(
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
@@ -286,10 +334,12 @@ def status(
 
     ds_healthy = _check_health(f"{base}/health", headers)
     qs_healthy = _check_health(f"{qbase}/health", headers)
+    autoscale = _fetch_autoscale(base, headers)
 
     if json_output:
         combined = {
             "status": data,
+            "autoscale": autoscale,
             "services": {
                 "definition_service": "up" if ds_healthy else "down",
                 "query_server": "up" if qs_healthy else "down",
@@ -307,6 +357,9 @@ def status(
     svc_table.add_row("Definition Service", "[green]UP[/green]" if ds_healthy else "[red]DOWN[/red]")
     svc_table.add_row("Query Server", "[green]UP[/green]" if qs_healthy else "[red]DOWN[/red]")
     console.print(svc_table)
+
+    if autoscale:
+        _print_fleet(console, autoscale)
 
     # Latest commit
     if data.get("latest_commit"):
