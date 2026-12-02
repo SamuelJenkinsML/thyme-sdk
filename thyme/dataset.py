@@ -159,6 +159,21 @@ _PIPELINE_REGISTRY: dict[tuple[str, str], dict] = {}
 _DURATION_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
 
+MAX_PARTITIONS = 256
+
+
+def _validate_partitions(partitions: int) -> None:
+    # bool is an int subclass; partitions=True is a mistake, not 1.
+    if (
+        not isinstance(partitions, int)
+        or isinstance(partitions, bool)
+        or not 1 <= partitions <= MAX_PARTITIONS
+    ):
+        raise ValueError(
+            f"partitions must be an integer from 1 to {MAX_PARTITIONS}, got {partitions!r}"
+        )
+
+
 def _validate_retention(retention: str) -> str:
     """Check a retention duration is one the server can actually parse.
 
@@ -308,6 +323,7 @@ def dataset(
     index: bool = False,
     version: int = 1,
     retention: str | None = None,
+    partitions: int | None = None,
     **kwargs,
 ):
     """Decorator to register a class as a dataset with schema metadata.
@@ -317,6 +333,11 @@ def dataset(
     record for a source dataset, this **is** the dataset's backfill depth: you
     cannot backfill a new feature over history the topic no longer holds. Omit
     it to take the deployment default (`THYME_ROOT_RETENTION`, 30d).
+
+    `partitions` is how many partitions the dataset's topic gets when a commit
+    creates it, 1 to 256; it sets how many engines can share the dataset's
+    work. Omit it to take the deployment default. Once the topic exists its
+    count is fixed: a commit that declares a different one is refused.
 
     It must be an explicit parameter rather than a catalog kwarg: `**kwargs`
     are handed to `_build_metadata`, which drops anything it doesn't recognise
@@ -330,6 +351,8 @@ def dataset(
     validated_retention = (
         _validate_retention(retention) if retention is not None else None
     )
+    if partitions is not None:
+        _validate_partitions(partitions)
 
     def wrapper(cls):
         # Apply dataclass first so we can use fields()
@@ -341,6 +364,8 @@ def dataset(
         # deployment default) from an explicit value.
         if validated_retention is not None:
             schema["retention"] = validated_retention
+        if partitions is not None:
+            schema["partitions"] = partitions
         _DATASET_REGISTRY[cls.__name__] = schema
         cls._dataset_meta = schema
         cls.__thyme_metadata__ = metadata

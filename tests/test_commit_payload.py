@@ -175,3 +175,16 @@ def test_dataset_without_retention_omits_it_from_json_payload():
     # rather than receiving a null it has to interpret.
     payload = get_commit_payload()
     assert "retention" not in payload["datasets"][0]
+
+
+def test_dataset_partitions_round_trip_through_json_payload():
+    # Given: a dataset that declares its topic's partition count
+    @dataset(index=True, version=1, partitions=8)
+    class WideOrder:
+        user_id: int = field(key=True)
+        from datetime import datetime as _dt
+        ts: _dt = field(timestamp=True)
+
+    # When / Then: the count reaches the server in the commit payload
+    payload = get_commit_payload()
+    assert payload["datasets"][0]["partitions"] == 8

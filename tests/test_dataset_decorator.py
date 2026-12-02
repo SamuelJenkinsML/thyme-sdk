@@ -157,3 +157,30 @@ def test_dataset_accepts_supported_duration_units(good):
     # Then: it round-trips verbatim — the server owns the conversion to ms, so
     # the SDK must not normalise and lose the author's intent.
     assert get_registered_datasets()["MetaDataset"]["retention"] == good
+
+
+# ---------------------------------------------------------------------------
+# Partitions: the topic's width when a commit creates it
+# ---------------------------------------------------------------------------
+
+
+def test_dataset_partitions_land_in_schema():
+    # Given / When: a dataset declares how many partitions its topic has
+    _make_dataset_with(index=True, version=1, partitions=16)
+
+    # Then: the count rides in the schema the commit payload is built from
+    assert get_registered_datasets()["MetaDataset"]["partitions"] == 16
+
+
+def test_dataset_without_partitions_omits_the_key():
+    # The server then keeps an existing topic's count or applies its default.
+    _make_dataset_with(index=True, version=1)
+    assert "partitions" not in get_registered_datasets()["MetaDataset"]
+
+
+@pytest.mark.parametrize("bad", [0, -4, 257, 2.5, "8", True])
+def test_dataset_rejects_a_partition_count_the_server_would_refuse(bad):
+    # Given / When: a count outside 1..256, or not an integer
+    # Then: it fails at decoration time rather than at commit
+    with pytest.raises(ValueError, match="partitions"):
+        _make_dataset_with(index=True, version=1, partitions=bad)
