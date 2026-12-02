@@ -772,6 +772,30 @@ def test_compile_dataset_without_retention_leaves_it_empty():
     assert proto.retention == ""
 
 
+def test_compile_dataset_carries_partitions():
+    ds_meta = {
+        "name": "Order",
+        "version": 1,
+        "index": True,
+        "fields": [{"name": "user_id", "type": "str", "key": True}],
+        "dependencies": [],
+        "partitions": 16,
+    }
+    assert compile_dataset(ds_meta).partitions == 16
+
+
+def test_compile_dataset_without_partitions_leaves_zero():
+    # proto3 scalar default: the server reads 0 as "not declared".
+    ds_meta = {
+        "name": "Order",
+        "version": 1,
+        "index": True,
+        "fields": [{"name": "user_id", "type": "str", "key": True}],
+        "dependencies": [],
+    }
+    assert compile_dataset(ds_meta).partitions == 0
+
+
 # ---------------------------------------------------------------------------
 # TH-306: opting in to a destructive retention change
 # ---------------------------------------------------------------------------

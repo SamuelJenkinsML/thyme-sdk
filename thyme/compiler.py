@@ -130,6 +130,9 @@ def compile_dataset(ds_meta: dict) -> dataset_pb2.Dataset:
         # Empty string when unspecified — the server reads that as "use the
         # deployment default" rather than "retain nothing".
         retention=ds_meta.get("retention", ""),
+        # 0 when undeclared: the server keeps an existing topic's count or
+        # applies its default.
+        partitions=ds_meta.get("partitions", 0),
     )
 
 
