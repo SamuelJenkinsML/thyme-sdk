@@ -91,6 +91,83 @@ def test_status_json_flag():
     assert parsed["status"]["datasets"][0]["name"] == "Review"
 
 
+MOCK_AUTOSCALE_RESPONSE = {
+    "mode": "recommend",
+    "decided_at": "2026-12-02T10:02:00Z",
+    "plan": {"plan": "grow", "to": 3},
+    "policy": {"slo_secs": 30.0, "target": 0.99},
+    "snapshot": {
+        "spec_replicas": 2,
+        "ready_replicas": 2,
+        "settled": True,
+        "jobs": [
+            {"name": "payments_job", "partitions": 16, "p99_secs": 40.2, "good_ratio": 0.6},
+            {"name": "velocity_job", "partitions": 16, "p99_secs": 2.7, "good_ratio": 1.0},
+        ],
+        "engines": [{}, {}],
+    },
+}
+
+
+def _serving(autoscale_status: int):
+    def side_effect(url, **kwargs):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if "/api/v1/autoscale" in url:
+            resp.status_code = autoscale_status
+            resp.json.return_value = MOCK_AUTOSCALE_RESPONSE
+            return resp
+        if "/api/v1/status" in url:
+            resp.status_code = 200
+            resp.json.return_value = MOCK_STATUS_RESPONSE
+            return resp
+        if "/health" in url:
+            resp.status_code = 200
+            resp.json.return_value = {"status": "ok"}
+            return resp
+        raise httpx.ConnectError("unexpected url")
+
+    return side_effect
+
+
+def test_status_shows_the_engine_fleet_the_recommendation_and_each_jobs_freshness():
+    # Given: the control plane has an autoscale decision
+    with patch("httpx.get") as mock_get:
+        mock_get.side_effect = _serving(200)
+
+        # When: we run thyme status
+        result = runner.invoke(app, ["status"])
+
+    # Then: the fleet, what the autoscaler would do, and each job's freshness are shown
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "2 engines" in out
+    assert "settled" in out
+    assert "grow to 3" in out
+    assert "payments_job" in out and "40.2s" in out and "60%" in out
+    assert "SLO 30s" in out
+
+
+def test_status_without_an_autoscale_decision_still_works():
+    # Given: a control plane that has not decided yet (404)
+    with patch("httpx.get") as mock_get:
+        mock_get.side_effect = _serving(404)
+        result = runner.invoke(app, ["status"])
+
+    # Then: the rest of the status is shown, with no fleet section
+    assert result.exit_code == 0, result.output
+    assert "Review" in result.output
+    assert "Engine fleet" not in result.output
+
+
+def test_status_json_includes_the_autoscale_decision():
+    with patch("httpx.get") as mock_get:
+        mock_get.side_effect = _serving(200)
+        result = runner.invoke(app, ["status", "--json"])
+    parsed = json.loads(result.output)
+    assert parsed["autoscale"]["plan"] == {"plan": "grow", "to": 3}
+
+
 def test_status_connection_error():
     """thyme status shows a clean error when the service is unreachable."""
     # Given: the API is unreachable
